@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Live Audio Visualizer + Transcription</title>
+  <style>
+    body {
+      margin: 0;
+      background: radial-gradient(circle at center, #050505, #000000);
+      color: white;
+      font-family: 'Segoe UI', sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+    }
+
+    canvas { width: 360px; height: 360px; }
+
+    #status {
+      font-size: 12px;
+      color: #aaa;
+      margin-bottom: 8px;
+    }
+
+    #text {
+      margin-top: 16px;
+      height: 120px;
+      width: 80%;
+      background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(0,255,255,0.4);
+      padding: 12px;
+      overflow-y: auto;
+      font-size: 14px;
+      color: #00ffff;
+      box-shadow: 0 0 20px rgba(0,255,255,0.2);
+      white-space: pre-line;
+    }
+
+    button {
+      margin-top: 12px;
+      padding: 12px 28px;
+      background: transparent;
+      color: cyan;
+      border: 2px solid cyan;
+      cursor: pointer;
+      font-size: 14px;
+      transition: all 0.3s ease;
+    }
+    button:hover {
+      background: cyan;
+      color: black;
+      box-shadow: 0 0 20px cyan;
+    }
+  </style>
+</head>
+
+<body>
+  <h3>Live Audio Visualizer + Transcription</h3>
+  <div id="status">Checking backend…</div>
+
+  <canvas id="canvas" width="360" height="360"></canvas>
+  <button onclick="toggle()" disabled>Start</button>
+  <div id="text"></div>
+
+<script>
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d");
+  const textDiv = document.getElementById("text");
+  const statusDiv = document.getElementById("status");
+  const button = document.querySelector("button");
+
+  let ws = null;
+  let running = false;
+
+  let audioContext=null, analyser=null, processor=null, source=null, stream=null;
+
+  // ---------- AUTO CONNECT / RETRY ----------
+  function connectWS() {
+    statusDiv.innerText = "Connecting to backend…";
+    try {
+      ws = new WebSocket("ws://localhost:8080/audio");
+
+      ws.onopen = () => {
+        statusDiv.innerText = "Backend connected ✅";
+        button.disabled = false;
+      };
+
+      ws.onclose = () => {
+        statusDiv.innerText = "Backend not running. Double-click start-backend.bat";
+        button.disabled = true;
+        setTimeout(connectWS, 2000); // auto retry
+      };
+
+      ws.onerror = () => {
+        statusDiv.innerText = "Backend not running. Double-click start-backend.bat";
+        button.disabled = true;
+      };
+
+      ws.onmessage = (e) => {
+        if (running) {
+          textDiv.innerText += e.data + "\n";
+          textDiv.scrollTop = textDiv.scrollHeight;
+        }
+      };
+    } catch {
+      statusDiv.innerText = "Backend not running. Double-click start-backend.bat";
+      button.disabled = true;
+      setTimeout(connectWS, 2000);
+    }
+  }
+
+  connectWS(); // auto start on page open
+
+  // ---------- START / STOP ----------
+  async function toggle() {
+    if (!running) {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      audioContext = new AudioContext();
+      source = audioContext.createMediaStreamSource(stream);
+
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      processor = audioContext.createScriptProcessor(4096, 1, 1);
+      source.connect(processor);
+      processor.connect(audioContext.destination);
+
+      processor.onaudioprocess = (e) => {
+        if (!running) return; // hard stop guard
+        const data = e.inputBuffer.getChannelData(0);
+        if (ws && ws.readyState === 1) ws.send(data[0].toString());
+      };
+
+      running = true;
+      button.innerText = "Stop";
+      draw();
+
+    } else {
+      running = false;
+
+      if (processor) processor.disconnect();
+      if (source) source.disconnect();
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioContext) audioContext.close();
+
+      processor=null; source=null; stream=null; audioContext=null;
+      button.innerText = "Start";
+    }
+  }
+
+  // ---------- VISUALIZER ----------
+  function draw() {
+    if (!running) return;
+    requestAnimationFrame(draw);
+
+    const bufferLength = analyser.frequencyBinCount;
+    const dataArray = new Uint8Array(bufferLength);
+    analyser.getByteFrequencyData(dataArray);
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+
+    // Center ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, 70, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(0,255,255,0.3)";
+    ctx.lineWidth = 3;
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = "cyan";
+    ctx.stroke();
+
+    // Bars
+    ctx.lineWidth = 2;
+    for (let i = 0; i < bufferLength; i++) {
+      const angle = (i / bufferLength) * Math.PI * 2;
+      const radius = 90 + dataArray[i] * 0.6;
+      const x = cx + radius * Math.cos(angle);
+      const y = cy + radius * Math.sin(angle);
+
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(x, y);
+      ctx.strokeStyle = "rgba(0,255,255,0.9)";
+      ctx.shadowBlur = 15;
+      ctx.shadowColor = "cyan";
+      ctx.stroke();
+    }
+  }
+</script>
+</body>
+</html>
